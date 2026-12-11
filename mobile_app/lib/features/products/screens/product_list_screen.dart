@@ -1,0 +1,914 @@
+import '../../../core/widgets/responsive_layout.dart';
+import '../../../core/widgets/web_footer.dart';
+import 'package:excel/excel.dart' as xlsx;
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../../../core/formatters.dart';
+import '../../../core/theme/app_colors.dart';
+import '../models/product.dart';
+import '../providers/product_provider.dart';
+import 'product_detail_screen.dart';
+import 'product_form_screen.dart';
+import 'barcode_scan_screen.dart';
+import '../services/product_api.dart';
+import '../services/barcode_print_service.dart';
+
+const _sizeColumns = ['XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL', '4XL'];
+
+class ProductListScreen extends StatefulWidget {
+  const ProductListScreen({super.key});
+
+  @override
+  State<ProductListScreen> createState() => _ProductListScreenState();
+}
+
+class _ProductListScreenState extends State<ProductListScreen> {
+  final _search = TextEditingController();
+  String _filter = 'All';
+  bool _uploading = false;
+  bool _scanning = false;
+
+  Future<void> _scanProduct() async {
+    if (_scanning) return;
+
+    setState(() => _scanning = true);
+
+    try {
+      final code = await BarcodeScanScreen.open(context);
+
+      if (code == null || !mounted) return;
+
+      final product = await ProductApi().findByBarcode(code);
+
+      if (!mounted) return;
+
+      if (product == null) {
+        final create = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('New barcode'),
+            content: Text(
+              '$code is not registered. Add a new product with this barcode?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Add product'),
+              ),
+            ],
+          ),
+        );
+
+        if (create != true || !mounted) return;
+      }
+
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ProductFormScreen(
+            product: product,
+            scannedBarcode: product == null ? code : null,
+          ),
+        ),
+      );
+
+      if (mounted) {
+        _search.clear();
+        setState(() => _filter = 'All');
+        await context.read<ProductProvider>().load();
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _scanning = false);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => context.read<ProductProvider>().load(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  
+Future<void> _uploadExcel() async {
+  try {
+    final selection = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['xlsx'],
+      withData: true,
+    );
+
+    if (selection == null) {
+      return;
+    }
+
+    final pickedFile = selection.files.single;
+    final bytes = pickedFile.bytes;
+    if (bytes == null) {
+      throw Exception('Could not read the selected Excel file');
+    }
+    final workbook = xlsx.Excel.decodeBytes(bytes);
+    final sheet = workbook.tables['Products'] ??
+        (workbook.tables.isEmpty
+            ? null
+            : workbook.tables.values.first);
+    final rows = sheet?.rows;
+    if (rows == null || rows.length < 2) {
+      throw Exception(
+        'The workbook must contain a sheet with a header row and product rows',
+      );
+    }
+
+    String normalized(String value) =>
+        value.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+
+    String textSpanText(xlsx.TextSpan span) =>
+        '${span.text ?? ''}${span.children?.map(textSpanText).join() ?? ''}';
+
+    String cellText(xlsx.Data? cell) {
+      final value = cell?.value;
+
+      if (value is xlsx.TextCellValue) {
+        return textSpanText(value.value).trim();
+      }
+
+      if (value is xlsx.IntCellValue) {
+        return value.value.toString();
+      }
+
+      if (value is xlsx.DoubleCellValue) {
+        return value.value == value.value.roundToDouble()
+            ? value.value.toInt().toString()
+            : value.value.toString();
+      }
+
+      if (value is xlsx.BoolCellValue) {
+        return value.value ? 'true' : 'false';
+      }
+
+      return '';
+    }
+    final headers =
+        rows.first.map((cell) => normalized(cellText(cell))).toList();
+    final aliases = <String, List<String>>{
+      'Product ID': [
+        'productid',
+        'productidoptionalautogenerated',
+        'sku',
+        'code',
+        'productcode',
+        'id',
+      ],
+      'Available Quantity': [
+        'availablequantity',
+        'stockquantity',
+        'quantity',
+        'stock',
+        'openingstock',
+      ],
+      'Product Name': [
+        'productname',
+        'name',
+        'item',
+        'itemname',
+      ],
+      'Category': [
+        'category',
+        'type',
+      ],
+      'Colour': [
+        'colour',
+        'color',
+      ],
+      'Purchase Price': [
+        'purchaseprice',
+        'actualprice',
+        'costprice',
+        'buyingprice',
+      ],
+      'Selling Price': [
+        'sellingprice',
+        'saleprice',
+        'retailprice',
+      ],
+      'Low Stock Threshold': [
+        'lowstockthreshold',
+        'stocklimit',
+        'threshold',
+      ],
+    };
+
+    final column = <String, int>{};
+
+    for (final entry in aliases.entries) {
+      final index = headers.indexWhere(entry.value.contains);
+
+      if (index >= 0) {
+        column[normalized(entry.key)] = index;
+      }
+    }
+
+    // Map size stock columns
+    for (final size in _sizeColumns) {
+      final candidates = [
+        normalized(size),
+        '${normalized(size)}stock',
+        'stock${normalized(size)}',
+        '${normalized(size)}quantity',
+        'quantity${normalized(size)}',
+      ];
+
+      final index = headers.indexWhere(candidates.contains);
+
+      if (index >= 0) {
+        column[normalized(size)] = index;
+      }
+    }
+
+    
+
+    // Map size-wise selling price columns
+    for (final size in _sizeColumns) {
+      final candidates = [
+        '${normalized(size)}price',
+        '${normalized(size)}sellingprice',
+        '${normalized(size)}saleprice',
+      ];
+
+      final index = headers.indexWhere(candidates.contains);
+
+      if (index >= 0) {
+        column['${normalized(size)}price'] = index;
+      }
+    }
+
+    String cell(List<xlsx.Data?> row, String name) {
+      final index = column[normalized(name)];
+
+      return index == null || index >= row.length
+          ? ''
+          : cellText(row[index]);
+    }
+
+    final products = <Map<String, dynamic>>[];
+
+    for (var rowIndex = 1; rowIndex < rows.length; rowIndex++) {
+      final row = rows[rowIndex];
+      final rowNumber = rowIndex + 1;
+      if (row.every((value) => cellText(value).isEmpty)) {
+        continue;
+      }
+
+      // Read size stock
+      final sizeStocks = <String, int>{};
+
+      for (final size in _sizeColumns) {
+        final value = cell(row, size);
+
+        if (value.isNotEmpty) {
+          final qty = int.tryParse(value);
+
+          if (qty == null || qty < 0) {
+            throw Exception(
+              'Invalid $size stock on Excel row $rowNumber: $value',
+            );
+          }
+
+          sizeStocks[size] = qty;
+        } else if (column.containsKey(normalized(size))) {
+          sizeStocks[size] = 0;
+        }
+      }
+
+      // Read size-wise selling price
+      final sizePrices = <String, double?>{};
+
+      for (final size in _sizeColumns) {
+        final value = cell(row, '${size}Price');
+
+        // Empty size price is accepted and omitted.
+        // Backend can use the default selling price as fallback.
+        if (value.isNotEmpty) {
+          final price = double.tryParse(value);
+
+          if (price == null || price < 0) {
+            throw Exception(
+              'Invalid $size selling price on Excel row $rowNumber: $value',
+            );
+          }
+
+          sizePrices[size] = price;
+        }
+      }
+
+      final sizeTotal = sizeStocks.values.fold<int>(
+        0,
+        (total, value) => total + value,
+      );
+
+      final stockValue = cell(row, 'Available Quantity');
+
+      final stock = sizeStocks.isEmpty
+          ? (stockValue.isEmpty ? 0 : int.tryParse(stockValue))
+          : sizeTotal;
+
+      if (stock == null || stock < 0) {
+        throw Exception(
+          'Enter a non-negative Available Quantity or size stock on Excel row $rowNumber',
+        );
+      }
+
+      // Purchase price and selling price
+      final actualPriceValue = cell(row, 'Purchase Price');
+      final sellingPriceValue = cell(row, 'Selling Price');
+
+      final actualPrice = actualPriceValue.isEmpty
+          ? null
+          : double.tryParse(actualPriceValue);
+
+      final sellingPrice = sellingPriceValue.isEmpty
+          ? null
+          : double.tryParse(sellingPriceValue);
+
+      if (actualPriceValue.isNotEmpty &&
+          (actualPrice == null || actualPrice < 0)) {
+        throw Exception(
+          'Invalid Purchase Price on Excel row $rowNumber',
+        );
+      }
+
+      if (sellingPriceValue.isNotEmpty &&
+          (sellingPrice == null || sellingPrice < 0)) {
+        throw Exception(
+          'Invalid Selling Price on Excel row $rowNumber',
+        );
+      }
+
+      final thresholdValue = cell(row, 'Low Stock Threshold');
+
+      final threshold = thresholdValue.isEmpty
+          ? null
+          : int.tryParse(thresholdValue);
+
+      if (thresholdValue.isNotEmpty &&
+          (threshold == null || threshold < 0)) {
+        throw Exception(
+          'Low Stock Threshold must be a non-negative whole number on Excel row $rowNumber',
+        );
+      }
+
+      final productCode = cell(row, 'Product ID');
+      final productName = cell(row, 'Product Name');
+
+      if (productName.isEmpty) {
+        throw Exception(
+          'Product Name is required on Excel row $rowNumber',
+        );
+      }
+      products.add({
+        if (productCode.isNotEmpty) 'code': productCode,
+        'name': productName,
+        'category': cell(row, 'Category'),
+        'color': cell(row, 'Colour'),
+        'size': sizeStocks.keys.join(', '),
+        'sizeStocks': sizeStocks,
+        'sizePrices': sizePrices,
+        'stockQuantity': stock,
+        'actualPrice': actualPrice,
+        'sellingPrice': sellingPrice,
+        'stockLimit': threshold,
+      });
+    }
+    if (products.isEmpty) {
+      throw Exception('No product rows found in the workbook');
+    }
+
+    setState(() => _uploading = true);
+    final saved =
+        await context.read<ProductProvider>().bulkCreate(products);
+    if (!mounted) return;
+
+    _search.clear();
+
+    setState(() => _filter = 'All');
+
+    await context.read<ProductProvider>().load();
+
+    if (mounted) {
+      final print = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Imported ${saved.length} products'),
+          content: const Text(
+            'Unique barcodes have been assigned. Print one label for each imported product now?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Later'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Print labels'),
+            ),
+          ],
+        ),
+      );
+
+      if (print == true && mounted) {
+        await BarcodePrintService.printLabels(saved);
+      }
+    }
+  } catch (error) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${error.runtimeType}: $error'),
+          duration: const Duration(seconds: 8),
+        ),
+      );
+    }
+  } finally {
+    if (mounted) setState(() => _uploading = false);
+  }
+}
+
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = context.watch<ProductProvider>();
+
+    final lowCount =
+        provider.products.where((product) => product.isLowStock).length;
+
+    final query = _search.text.toLowerCase();
+
+    final categories = <String>[];
+
+    for (final product in provider.products) {
+      final category = product.category?.trim();
+
+      if (category != null &&
+          category.isNotEmpty &&
+          !categories.any(
+            (existing) =>
+                existing.toLowerCase() == category.toLowerCase(),
+          )) {
+        categories.add(category);
+      }
+    }
+
+    final filters = ['All', 'Low stock', ...categories];
+
+    if (!filters.contains(_filter)) {
+      _filter = 'All';
+    }
+
+    final items = provider.products.where((product) {
+      final matches = query.isEmpty ||
+          product.name.toLowerCase().contains(query) ||
+          product.id.toLowerCase().contains(query) ||
+          (product.code ?? '').toLowerCase().contains(query) ||
+          (product.barcode ?? '').toLowerCase().contains(query);
+
+      final category = _filter == 'All' ||
+          (_filter == 'Low stock'
+              ? product.isLowStock
+              : product.category?.toLowerCase() == _filter.toLowerCase());
+
+      return matches && category;
+    }).toList();
+
+    return ResponsiveLayout(
+      child: Scaffold(
+        appBar: AppBar(
+          automaticallyImplyLeading: false,
+          title: const Text('Products'),
+          actions: [
+            IconButton(
+              tooltip: 'Scan barcode',
+              onPressed: _scanning || _uploading ? null : _scanProduct,
+              icon: const Icon(Icons.qr_code_scanner),
+            ),
+            IconButton(
+              tooltip: 'Upload Excel products',
+              onPressed: _uploading || _scanning ? null : _uploadExcel,
+              icon: _uploading
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.upload_file),
+            ),
+            IconButton(
+              tooltip: 'Stock history',
+              onPressed: () =>
+                  Navigator.pushNamed(context, '/products/history'),
+              icon: const Icon(Icons.history),
+            ),
+            IconButton(
+              onPressed: () => provider.load(search: _search.text),
+              icon: const Icon(Icons.refresh),
+            ),
+          ],
+        ),
+        floatingActionButton: FloatingActionButton.extended(
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => const ProductFormScreen(),
+            ),
+          ),
+          icon: const Icon(Icons.add),
+          label: const Text('Add product'),
+        ),
+        body: RefreshIndicator(
+          onRefresh: () => provider.load(search: _search.text),
+          child: CustomScrollView(
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
+                sliver: SliverList(
+                  delegate: SliverChildListDelegate([
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _stat(
+                            'Products',
+                            '${provider.products.length}',
+                            Icons.inventory_2_outlined,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _stat(
+                            'Low stock',
+                            '$lowCount',
+                            Icons.warning_amber_rounded,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: _search,
+                      onChanged: (_) => setState(() {}),
+                      decoration: InputDecoration(
+                        hintText: 'Search by name, ID, SKU or barcode',
+                        prefixIcon: const Icon(Icons.search),
+                        suffixIcon: _search.text.isEmpty
+                            ? null
+                            : IconButton(
+                                onPressed: () {
+                                  _search.clear();
+                                  setState(() {});
+                                },
+                                icon: const Icon(Icons.close),
+                              ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: filters
+                            .map(
+                              (value) => Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: ChoiceChip(
+                                  label: Text(value),
+                                  selected: _filter == value,
+                                  onSelected: (_) =>
+                                      setState(() => _filter = value),
+                                ),
+                              ),
+                            )
+                            .toList(),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    if (provider.loading && provider.products.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.all(40),
+                        child: Center(
+                          child: CircularProgressIndicator(),
+                        ),
+                      )
+                    else if (provider.error != null &&
+                        provider.products.isEmpty)
+                      _empty(
+                        provider.error!,
+                        () => provider.load(search: _search.text),
+                      )
+                    else if (items.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.all(40),
+                        child: Center(
+                          child: Text('No products found'),
+                        ),
+                      )
+                    else
+                      ...items.map(_productTile),
+                  ]),
+                ),
+              ),
+              if (ResponsiveLayout.desktop(
+                MediaQuery.sizeOf(context).width,
+              ))
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: WebFooter(),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _stat(String label, String value, IconData icon) => Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: AppColors.white,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: AppColors.cream),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, color: AppColors.burgundy),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    value,
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  Text(
+                    label,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Colors.black54,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+
+  Widget _productTile(Product product) => Card(
+        margin: const EdgeInsets.only(bottom: 12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute(
+              settings: RouteSettings(arguments: product.id),
+              builder: (_) => const ProductDetailScreen(),
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: product.imageUrl == null
+                      ? Container(
+                          width: 48,
+                          height: 56,
+                          color: AppColors.cream,
+                          child: const Icon(
+                            Icons.checkroom,
+                            color: AppColors.burgundy,
+                          ),
+                        )
+                      : Image.network(
+                          product.imageUrl!,
+                          width: 48,
+                          height: 56,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => Container(
+                            width: 48,
+                            height: 56,
+                            color: AppColors.cream,
+                            child: const Icon(
+                              Icons.checkroom,
+                              color: AppColors.burgundy,
+                            ),
+                          ),
+                        ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        product.name,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Text(
+                        'ID ${product.code ?? product.id}  •  ${product.category ?? 'Uncategorised'}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Colors.black54,
+                        ),
+                      ),
+                      if (product.barcode != null)
+                        Text(
+                          'Barcode: ${product.barcode}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Colors.black54,
+                          ),
+                        ),
+                      if (product.sizeStocks.isNotEmpty)
+                        Text(
+                          product.sizeStocks.entries
+                              .map((entry) => '${entry.key}-${entry.value}')
+                              .join('  '),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: product.isLowStock
+                                ? Colors.deepOrange
+                                : Colors.black54,
+                          ),
+                        ),
+                      const SizedBox(height: 5),
+                      Wrap(
+                        spacing: 12,
+                        children: [
+                          Text(
+                            Fmt.money(product.sellingPrice),
+                            style: const TextStyle(
+                              color: AppColors.burgundy,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          Text(
+                            'Total ${product.stockQuantity}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: product.isLowStock
+                                  ? Colors.deepOrange
+                                  : Colors.green,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                PopupMenuButton<String>(
+                  onSelected: (value) async {
+                    if (value == 'delete') {
+                      final yes = await showDialog<bool>(
+                        context: context,
+                        builder: (dialogContext) => AlertDialog(
+                          title: const Text('Delete product?'),
+                          content: Text(
+                            '“${product.name}” will be removed from the active product list. Existing invoices will remain unchanged.',
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () =>
+                                  Navigator.pop(dialogContext, false),
+                              child: const Text('Cancel'),
+                            ),
+                            FilledButton(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: Colors.red,
+                              ),
+                              onPressed: () =>
+                                  Navigator.pop(dialogContext, true),
+                              child: const Text('Delete'),
+                            ),
+                          ],
+                        ),
+                      );
+
+                      if (yes == true && mounted) {
+                        try {
+                          await context
+                              .read<ProductProvider>()
+                              .delete(product.id);
+
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Product deleted'),
+                              ),
+                            );
+                          }
+                        } catch (e) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(e.toString())),
+                            );
+                          }
+                        }
+                      }
+                    } else if (value == 'edit') {
+                      try {
+                        await Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => ProductFormScreen(
+                              product: product,
+                            ),
+                          ),
+                        );
+
+                        if (mounted) {
+                          await context
+                              .read<ProductProvider>()
+                              .load(search: _search.text);
+                        }
+                      } catch (e) {
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Unable to open edit screen: $e'),
+                            ),
+                          );
+                        }
+                      }
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'edit',
+                      child: ListTile(
+                        leading: Icon(Icons.edit_outlined),
+                        title: Text('Edit'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'delete',
+                      child: ListTile(
+                        leading: Icon(
+                          Icons.delete_outline,
+                          color: Colors.red,
+                        ),
+                        title: Text(
+                          'Delete',
+                          style: TextStyle(color: Colors.red),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+  Widget _empty(String message, VoidCallback retry) => Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(message, textAlign: TextAlign.center),
+            TextButton(
+              onPressed: retry,
+              child: const Text('Retry'),
+            ),
+          ],
+        ),
+      );
+}

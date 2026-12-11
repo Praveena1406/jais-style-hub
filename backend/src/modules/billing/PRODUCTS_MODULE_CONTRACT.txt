@@ -1,0 +1,17 @@
+Billing calls the Products module through product.service.js.
+
+decreaseStock(client, items, { invoiceId })
+  - items contain { productId, size?, quantity }. A size is required for products
+    with size-level inventory and omitted for products without configured sizes.
+  - Use the supplied PostgreSQL transaction client.
+  - Atomically decrement the selected size stock (or product stock for legacy
+    products without size rows) only when sufficient stock exists.
+  - Insert stock_movements rows with the invoice ID and size when applicable.
+  - Return products containing { productId, name, size?, sellingPrice,
+    actualPrice, quantity } and lowStock entries containing { productId, name,
+    size?, stockQuantity }.
+  - Throw an Error with status=400 if the product, size, or stock is unavailable.
+
+sendLowStockAlerts(lowStock)
+  - Called only after the invoice transaction commits.
+  - Include the size in the notification when the alert is size-specific.

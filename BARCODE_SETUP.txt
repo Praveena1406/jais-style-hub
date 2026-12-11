@@ -1,0 +1,136 @@
+JAI'S STYLE HUB — BARCODE UPGRADE
+================================
+
+FUNCTIONALITY
+- Single add product: PostgreSQL assigns a unique, persistent barcode such as
+  JSH0000000001. The original product ID/SKU remains unchanged. On save, the
+  product details screen opens with a Code 128 barcode and label print controls.
+- Excel upload: every imported row automatically gets its own barcode, even if
+  it has an existing SKU column. No barcode column is required. After import,
+  optionally print one label per imported product. The import limit is 500 rows.
+- Products > Scan barcode: a known active barcode opens that product's edit
+  form. An unknown barcode prompts to add a product, with the scanned ID locked
+  in the form. Enter the required product details and save. A missing barcode
+  is not treated as a new product when the API has a connection/permission error.
+- Billing > scan icon beside Add product: find the product by exact barcode,
+  choose size when applicable, and add one unit to the bill. Scan again to add
+  another unit, subject to available stock. Saving the invoice still uses the
+  existing billing and inventory workflows.
+- Details > Print barcode: choose 1–100 copies and open the native/browser print
+  dialog. Labels include shop name, product name (SKU fallback for non-Latin
+  names), barcode and selling price. Standard label format is 60 x 35 mm; longer
+  externally scanned IDs use wider paper. Use actual-size (100%) printing, with
+  matching paper size and margins. Printer driver/support is required.
+- A camera is supported on Android, iOS, macOS and supported web browsers.
+  Native Windows/Linux use manual entry or a keyboard-wedge USB scanner.
+  Web camera requires HTTPS or localhost and browser camera permission. The
+  mobile_scanner web decoder also needs access to its script CDN.
+
+SETUP ON WINDOWS POWERSHELL
+--------------------------
+1. Extract the ZIP into a new folder. Back up your existing database and source.
+   Copy your original backend/.env into the new backend folder. It was omitted
+   intentionally because it contains deployment credentials. Alternatively make
+   a new .env from .env.example and configure your database and credentials.
+   Use the same DATABASE_URL to retain your existing product records.
+
+2. Open a terminal in the extracted jais-style-hub_1 directory:
+
+   cd backend
+   npm ci
+   npm run db:barcode
+   npm run test:barcode
+   npm run dev
+
+   Run db:barcode once against each EXISTING PostgreSQL database BEFORE running
+   the updated backend. It is additive and repeatable; it backfills existing
+   products, adds the uniqueness index and leaves original SKU/code untouched.
+   For a completely NEW empty database use npm run db:init instead.
+   Stop the old server before running the migration; restart after it finishes.
+   Do not reset, drop, or recreate your existing database.
+
+3. In another terminal in the extracted jais-style-hub_1 directory:
+
+   cd mobile_app
+   flutter clean
+   flutter pub get
+   flutter run -d chrome --dart-define=API_BASE_URL=http://localhost:5000/api
+
+   Flutter commands must be run inside mobile_app, where pubspec.yaml is located.
+   Use a Flutter SDK compatible with the original project's lockfile (Dart 3.11+
+   / Flutter 3.38.4+ according to that lockfile). The original locked dependencies
+   are retained where possible; flutter pub get must resolve the new dependencies
+   and regenerate pubspec.lock and generated native plugin registration.
+
+ANDROID / APK
+-------------
+   cd mobile_app
+   flutter pub get
+   flutter build apk --release --dart-define=API_BASE_URL=https://YOUR-BACKEND/api
+
+   APK: mobile_app/build/app/outputs/flutter-apk/app-release.apk
+   Replace YOUR-BACKEND with your real reachable HTTPS backend hostname.
+   For a physical phone, localhost or 10.0.2.2 cannot reach your PC's server.
+   For Android emulator development use http://10.0.2.2:5000/api (existing config).
+   A real hosted HTTPS backend is recommended for the APK. Allow camera permission.
+
+WEB RELEASE
+-----------
+   cd mobile_app
+   flutter build web --dart-define=API_BASE_URL=https://YOUR-BACKEND/api
+
+   Output: mobile_app/build/web
+   Deploy on HTTPS. If hosting the backend and frontend separately, keep the API
+   URL reachable and CORS enabled as in the existing backend configuration.
+
+API CONTRACT
+------------
+   GET /api/products/by-barcode?barcode=JSH0000000001
+   Requires the existing admin bearer token. Returns the existing product JSON
+   with a new barcode field. Exact case-sensitive lookup, including leading zeros.
+   404 Barcode not registered -> registration workflow in Products only.
+   409 Barcode belongs to an inactive product -> reject reuse.
+   POST /api/products -> barcode auto-generated if not supplied; scanned external
+   barcode can be supplied on creation. Duplicate barcode -> 409.
+   POST /api/products/bulk -> same allocation for every row, returns saved/items.
+   PUT /api/products/:id -> saved barcode is immutable; cannot change printed IDs.
+
+DESIGN DECISIONS
+----------------
+- Code 128, one barcode per product record (not per size or individual garment).
+  Billing selects a size for products with size variants. Label copies share the
+  same barcode for garments belonging to that product record.
+- Unknown scans require confirmation and manual entry of product details; the
+  barcode alone cannot supply name, stock, price or category. This is an internal
+  shop inventory code, not a registered retail GS1/EAN number.
+- Existing SKUs are not assumed to be globally unique. A separate column and
+  database uniqueness index make generated/scanned IDs unambiguous.
+- Barcode IDs are case-sensitive and limited to 1–48 printable ASCII characters.
+- No functional source files were deleted; cached files, machine-local paths and
+  secrets were excluded from the ZIP to keep a portable source package.
+
+TEST CHECKLIST
+--------------
+1. Add a product; open its details and verify the generated barcode.
+2. Upload Excel with two different rows; confirm both receive different IDs.
+3. Existing barcode -> scan from Products -> edit the correct product.
+4. Unregistered barcode -> scan from Products -> confirm -> enter details -> save;
+   scan the same code again and verify it opens the same product.
+5. Scan product in New bill, choose size if shown, scan again and verify quantity.
+   Check out-of-stock handling and save an invoice; confirm stock decreases.
+6. Select two label copies, print or Save as PDF, then scan the printed barcode.
+7. Backfilled old product has a barcode; existing SKU/stock remains unchanged.
+8. Deny camera permission; test manual input on the scan screen.
+
+VALIDATION PERFORMED IN THE EDITING ENVIRONMENT
+-----------------------------------------------
+- Node.js syntax checks on backend src/scripts/test: passed.
+- 8 backend tests using an in-memory database double: passed. These verify
+  validation, single/bulk allocation, exact lookup, duplicate protection,
+  inactive codes, immutable barcodes, retry and bulk rollback behavior.
+- Flutter model/PDF/cart test file is included; run:
+    flutter test test/barcode_test.dart
+- The editing environment has no Flutter SDK, Android device, live PostgreSQL
+  connection or printer. Flutter analysis/build, live migration, camera scanning
+  and real printing were NOT executed here. The ZIP is updated source, not a
+  compiled APK. Run flutter analyze and the device checklist before deployment.

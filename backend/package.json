@@ -1,0 +1,32 @@
+{
+  "name": "jais-style-hub-backend",
+  "version": "1.0.0",
+  "description": "Jai's Style Hub - admin billing API (Node.js + Express + PostgreSQL)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "nodemon server.js",
+    "db:init": "node scripts/init-db.js",
+    "db:barcode": "node scripts/migrate-barcode.js",
+    "db:sizes": "node scripts/migrate-product-sizes.js",
+    "test:barcode": "node --test test/barcode.test.js"
+  },
+  "dependencies": {
+    "axios": "^1.22.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "form-data": "^4.0.6",
+    "helmet": "^7.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "morgan": "^1.10.0",
+    "node-cron": "^3.0.3",
+    "nodemailer": "^6.9.16",
+    "pdfkit": "^0.15.0",
+    "pg": "^8.11.5",
+    "qrcode": "^1.5.3"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.0"
+  }
+}

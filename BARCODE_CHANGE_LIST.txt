@@ -1,0 +1,82 @@
+JAI'S STYLE HUB — FILE CHANGE LIST
+=================================
+Original source files modified: 18
+New files added (including documentation): 10
+Functional source files deleted: 0
+
+MODIFIED FILES
+1. backend/db/schema.sql
+   Adds barcode column, sequence, backfill and unique index for new installations.
+2. backend/package.json
+   Adds db:barcode and test:barcode scripts.
+3. backend/src/modules/products/product.controller.js
+   Generates unique barcodes, preserves scanned values, exact lookup, list search, immutable barcode.
+4. backend/src/modules/products/product.routes.js
+   Adds /by-barcode route before /:id.
+5. mobile_app/android/app/src/main/AndroidManifest.xml
+   Camera permission and optional camera hardware.
+6. mobile_app/ios/Runner/Info.plist
+   Camera permission description.
+7. mobile_app/lib/features/billing/screens/new_bill_screen.dart
+   Barcode scanning, exact lookup, size selection, cart addition.
+8. mobile_app/lib/features/products/models/product.dart
+   Adds barcode field and JSON mapping.
+9. mobile_app/lib/features/products/providers/product_provider.dart
+   Returns saved product and imported product list.
+10. mobile_app/lib/features/products/screens/product_detail_screen.dart
+   Displays barcode and label print controls.
+11. mobile_app/lib/features/products/screens/product_form_screen.dart
+   Displays immutable barcode, accepts scanned ID when creating, opens saved details.
+12. mobile_app/lib/features/products/screens/product_list_screen.dart
+   Camera scan, add/edit routing, barcode search/display, bulk print prompt.
+13. mobile_app/lib/features/products/services/product_api.dart
+   Exact barcode API and returned products for bulk printing.
+14. mobile_app/macos/Runner/DebugProfile.entitlements
+   Camera entitlement for debug/profile.
+15. mobile_app/macos/Runner/Info.plist
+   Camera permission description.
+16. mobile_app/macos/Runner/Release.entitlements
+   Camera entitlement for release.
+17. mobile_app/pubspec.lock
+   Marks PDF as a direct dependency; flutter pub get must regenerate lock with new packages.
+18. mobile_app/pubspec.yaml
+   Adds mobile_scanner, barcode_widget, pdf dependencies.
+
+ADDED FILES
+1. BARCODE_CHANGE_LIST.txt
+   This file-by-file audit.
+2. BARCODE_SETUP.txt
+   Setup, API contract, design choices and manual test checklist.
+3. backend/db/migrations/001_product_barcode.sql
+   Non-destructive migration for existing databases.
+4. backend/scripts/migrate-barcode.js
+   Executes the barcode-only migration.
+5. backend/src/modules/products/barcode.js
+   Barcode validation and normalization.
+6. backend/test/barcode.test.js
+   Eight passing controller/validation tests with a DB double.
+7. mobile_app/lib/features/products/screens/barcode_scan_screen.dart
+   Reusable camera scanner with manual fallback and repeated-frame protection.
+8. mobile_app/lib/features/products/services/barcode_print_service.dart
+   Vector Code 128 label PDF builder and printing.
+9. mobile_app/lib/features/products/widgets/product_barcode_panel.dart
+   Reusable barcode preview, copies and print controls.
+10. mobile_app/test/barcode_test.dart
+   Flutter product, PDF and cart tests (not executed here).
+
+DELETED / EXCLUDED FROM THE NEW ZIP
+No functional source files deleted. The following credentials, generated files and dependency/build caches were intentionally excluded:
+- .dart_tool (223 original files)
+- .gradle (13 original files)
+- backend/.env (1 original file)
+- build (57 original files)
+- ephemeral (23 original files)
+- mobile_app/.flutter-plugins-dependencies (1 original file)
+- mobile_app/android/local.properties (1 original file)
+- mobile_app/ios/Flutter/Generated.xcconfig (1 original file)
+- mobile_app/ios/Flutter/flutter_export_environment.sh (1 original file)
+- node_modules (2914 original files)
+
+Restore your own backend/.env from the original project or configure .env.example.
+Use npm ci and flutter pub get to restore dependencies and generated files.
+See BARCODE_SETUP.txt for instructions and test limitations.
