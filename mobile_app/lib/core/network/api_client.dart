@@ -37,7 +37,8 @@ class ApiClient {
   Future<dynamic> post(String path, {dynamic body}) => _send(() => _dio.post(path, data: body));
   Future<dynamic> put(String path, {dynamic body}) => _send(() => _dio.put(path, data: body));
   Future<dynamic> patch(String path, {dynamic body}) => _send(() => _dio.patch(path, data: body));
-  Future<dynamic> delete(String path) => _send(() => _dio.delete(path));
+  Future<dynamic> delete(String path, {dynamic body}) =>
+      _send(() => _dio.delete(path, data: body));
 
   Future<dynamic> _send(Future<Response> Function() call) async {
     try {

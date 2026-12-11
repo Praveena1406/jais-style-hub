@@ -294,9 +294,7 @@ Future<void> _uploadExcel() async {
           }
 
           sizeStocks[size] = qty;
-        } else if (column.containsKey(normalized(size))) {
-          sizeStocks[size] = 0;
-        }
+        } 
       }
 
       // Read size-wise selling price
